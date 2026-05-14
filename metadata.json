@@ -1,0 +1,7 @@
+{
+  "name": "LingoVibe AI Dictionary",
+  "description": "A vibrant, AI-powered dictionary that uses Gemini to provide conversational explanations, AI-generated concept art, natural TTS, and gamified learning features like story generation and interactive flashcards.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}

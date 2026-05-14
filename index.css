@@ -1,0 +1,52 @@
+@import "tailwindcss";
+@plugin "tailwindcss-animate";
+
+@theme {
+  --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  body {
+    @apply font-sans bg-slate-50 text-slate-900;
+  }
+}
+
+@layer utilities {
+  .perspective-1000 {
+    perspective: 1000px;
+  }
+  .preserve-3d {
+    transform-style: preserve-3d;
+  }
+  .backface-hidden {
+    backface-visibility: hidden;
+  }
+  .rotate-y-180 {
+    transform: rotateY(180deg);
+  }
+}
+
+/* Markdown Styling for Chat */
+.markdown-body p {
+  @apply mb-4 leading-relaxed;
+}
+
+.markdown-body p:last-child {
+  @apply mb-0;
+}
+
+.markdown-body ul, .markdown-body ol {
+  @apply mb-4 ml-4 space-y-1;
+}
+
+.markdown-body li {
+  @apply list-disc;
+}
+
+.markdown-body h3 {
+  @apply text-lg font-black mt-6 mb-2 text-slate-800;
+}
+
+.markdown-body strong {
+  @apply font-black text-pink-600;
+}
