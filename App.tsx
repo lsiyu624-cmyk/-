@@ -18,7 +18,8 @@ import {
   ChevronLeft,
   Trash2,
   Heart,
-  Star
+  Star,
+  RotateCcw
 } from 'lucide-react';
 import { LANGUAGES, DictionaryEntry, ChatMessage } from './types';
 import { geminiService } from './geminiService';
@@ -99,7 +100,8 @@ const DefinitionView: React.FC<{
     return saved ? JSON.parse(saved) : [];
   });
   const [isTyping, setIsTyping] = useState(false);
-  const [activeLookup, setActiveLookup] = useState<{ word: string, pos?: string, def?: string, ex?: string, x: number, y: number } | null>(null);
+  const [apiStatus, setApiStatus] = useState<'Active' | 'Busy' | 'Error'>('Active');
+  const [activeLookup, setActiveLookup] = useState<{ word: string, phonetic?: string, pos?: string, def?: string, ex?: string, x: number, y: number } | null>(null);
   const lookupCache = useRef<Record<string, any>>({});
   const lookupTimeout = useRef<NodeJS.Timeout | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -109,9 +111,31 @@ const DefinitionView: React.FC<{
     if (cleanWord) geminiService.speak(cleanWord);
   };
 
+  // Global click to resume audio context (standard browser practice to unblock audio)
+  useEffect(() => {
+    const resumeAudio = async () => {
+        try {
+            const { geminiService } = await import('./geminiService');
+            // This just ensures the context is defined and ready
+            const ctx = (window as any)._audioCtx || (window.AudioContext && new window.AudioContext());
+            if (ctx && ctx.state === 'suspended') {
+                await ctx.resume();
+            }
+        } catch (e) {
+            console.log("Audio auto-resume silent fail (expected if no interaction yet)");
+        }
+    };
+    window.addEventListener('click', resumeAudio, { once: true });
+    window.addEventListener('touchstart', resumeAudio, { once: true });
+    return () => {
+        window.removeEventListener('click', resumeAudio);
+        window.removeEventListener('touchstart', resumeAudio);
+    };
+  }, []);
+
   const handleWordLookup = async (word: string, e: React.MouseEvent) => {
     const cleanWord = word.replace(/[.,!?;:()]/g, '').trim();
-    if (!cleanWord || !/[a-zA-Z]/.test(cleanWord)) return;
+    if (!cleanWord || !/[a-zA-Z]/.test(cleanWord) || cleanWord.length < 2) return;
 
     const rect = (e.target as HTMLElement).getBoundingClientRect();
     const chatContainer = scrollRef.current?.getBoundingClientRect();
@@ -126,30 +150,42 @@ const DefinitionView: React.FC<{
     lookupTimeout.current = setTimeout(async () => {
         setActiveLookup({ word: cleanWord, x, y });
 
-        // Check cache first
-        if (lookupCache.current[cleanWord]) {
-            const cached = lookupCache.current[cleanWord];
-            setActiveLookup(prev => prev && prev.word === cleanWord ? { 
-                ...prev, 
-                pos: cached.partOfSpeech, 
-                def: cached.nativeExplanation,
-                ex: cached.examples[0]?.target
-            } : prev);
-            return;
-        }
-
         try {
+            // Check cache first
+            if (lookupCache.current[cleanWord]) {
+                const cached = lookupCache.current[cleanWord];
+                setApiStatus('Active');
+                setActiveLookup(prev => prev && prev.word === cleanWord ? { 
+                    ...prev, 
+                    phonetic: cached.phonetic,
+                    pos: cached.partOfSpeech, 
+                    def: cached.nativeExplanation,
+                    ex: cached.examples?.[0]?.target
+                } : prev);
+                return;
+            }
+
             const info = await geminiService.defineTerm(cleanWord, 'Chinese', 'English');
             lookupCache.current[cleanWord] = info; // Save to cache
+            setApiStatus('Active');
             setActiveLookup(prev => prev && prev.word === cleanWord ? { 
                 ...prev, 
+                phonetic: info.phonetic,
                 pos: info.partOfSpeech, 
                 def: info.nativeExplanation,
-                ex: info.examples[0]?.target
+                ex: info.examples?.[0]?.target
             } : prev);
-        } catch (err) {
+        } catch (err: any) {
             console.error("Lookup failed:", err);
-            // If it's a quota error, we show a subtle indicator or just stay in loading
+            const is503 = err.message?.includes('503') || err.status === 503;
+            setApiStatus(is503 ? 'Busy' : 'Error');
+            
+            setActiveLookup(prev => prev && prev.word === cleanWord ? { 
+                ...prev, 
+                def: is503 
+                    ? "模型目前太忙啦（503），请稍后重试。 ☕" 
+                    : "暂时无法获取释义，请稍后再试。 🚧" 
+            } : prev);
         }
     }, 300);
   };
@@ -269,7 +305,16 @@ const DefinitionView: React.FC<{
                      <span className="text-pink-300 text-[10px] font-bold">({entry.wordForms.join(', ')})</span>
                   )}
               </div>
-              <h2 className="text-5xl font-black text-slate-800 tracking-tighter leading-none break-words">{entry.term}</h2>
+              <div className="flex items-baseline gap-4 flex-wrap mb-2">
+                <h2 className="text-5xl font-black text-slate-800 tracking-tighter leading-none break-words">{entry.term}</h2>
+                {entry.phonetic && (
+                  <div className="flex flex-wrap gap-2">
+                    {entry.phonetic.split(/\s+/).map((p, i) => (
+                      <span key={i} className="text-pink-400 font-mono text-2xl font-bold tracking-tight whitespace-nowrap">{p}</span>
+                    ))}
+                  </div>
+                )}
+              </div>
           </div>
           <button 
             onClick={() => onSave(entry)}
@@ -376,7 +421,7 @@ const DefinitionView: React.FC<{
             {/* Word Lookup Bubble */}
             {activeLookup && (
                 <div 
-                    className="absolute bg-white border-4 border-pink-100 p-4 rounded-3xl shadow-2xl z-[100] w-48 animate-in zoom-in-95 duration-200"
+                    className="absolute bg-white border-4 border-pink-100 p-4 rounded-3xl shadow-2xl z-[100] w-64 max-w-[80%] animate-in zoom-in-95 duration-200"
                     style={{ 
                         left: `${activeLookup.x}px`, 
                         top: `${activeLookup.y}px`,
@@ -389,9 +434,22 @@ const DefinitionView: React.FC<{
                     >
                         <X className="w-3 h-3" />
                     </button>
-                    <div className="flex items-center gap-2 mb-1">
-                        <h5 className="font-black text-pink-500 truncate">{activeLookup.word}</h5>
-                        {activeLookup.pos && <span className="text-[8px] font-black uppercase bg-pink-50 px-1.5 rounded-full text-pink-300">{activeLookup.pos}</span>}
+                    <div className="flex flex-col gap-1 mb-2">
+                        <div className="flex items-baseline gap-2 flex-wrap">
+                            <h5 className="font-black text-pink-500 text-lg leading-none">{activeLookup.word}</h5>
+                            {activeLookup.pos && <span className="text-[10px] font-black uppercase bg-pink-50 px-1.5 py-0.5 rounded-full text-pink-400 border border-pink-100">{activeLookup.pos}</span>}
+                        </div>
+                        {activeLookup.phonetic ? (
+                          <div className="flex flex-wrap gap-1 mt-1 items-start">
+                            {activeLookup.phonetic.split(/\s+/).map((p, i) => (
+                              <span key={i} className="text-sm text-pink-400 font-mono font-bold bg-pink-50/50 px-2 py-0.5 rounded-lg whitespace-nowrap break-all">
+                                {p}
+                              </span>
+                            ))}
+                          </div>
+                        ) : activeLookup.def === undefined ? (
+                           <div className="text-[10px] text-pink-300 animate-pulse font-bold mt-1">正在查阅字典... 🔎</div>
+                        ) : null}
                     </div>
                     {activeLookup.def ? (
                         <>
@@ -424,19 +482,29 @@ const DefinitionView: React.FC<{
                 }`}>
                   {msg.role === 'user' ? (
                     <div className="relative group/user-msg">
-                      <RenderUserText text={msg.text} />
-                      {/[a-zA-Z]/.test(msg.text) && (
+                      <div className="flex flex-col gap-2 absolute -left-10 top-1/2 -translate-y-1/2 opacity-0 group-hover/user-msg:opacity-100 transition-all">
+                        {/[a-zA-Z]/.test(msg.text) && (
+                          <button 
+                            onClick={() => {
+                              const englishText = msg.text.match(/[a-zA-Z0-9\s.,!?'";:-]+/g)?.join(' ').trim();
+                              if (englishText) geminiService.speak(englishText);
+                            }}
+                            className="p-2 bg-pink-100/50 hover:bg-pink-100 rounded-full text-pink-500 flex items-center justify-center border border-pink-200"
+                            title="Play English pronunciation"
+                          >
+                            <Volume2 className="w-4 h-4" />
+                          </button>
+                        )}
                         <button 
-                          onClick={() => {
-                            const englishText = msg.text.match(/[a-zA-Z0-9\s.,!?'";:-]+/g)?.join(' ').trim();
-                            if (englishText) geminiService.speak(englishText);
-                          }}
-                          className="absolute -left-10 top-1/2 -translate-y-1/2 p-2 bg-pink-100/50 hover:bg-pink-100 rounded-full text-pink-500 transition-all opacity-0 group-hover/user-msg:opacity-100 flex items-center justify-center border border-pink-200"
-                          title="Play English pronunciation"
+                          onClick={() => handleSendMessage(msg.text)}
+                          disabled={isTyping}
+                          className="p-2 bg-pink-100/50 hover:bg-pink-100 rounded-full text-pink-500 flex items-center justify-center border border-pink-200 disabled:opacity-50"
+                          title="Resend message"
                         >
-                          <Volume2 className="w-4 h-4" />
+                          <RotateCcw className={`w-4 h-4 ${isTyping ? 'animate-spin' : ''}`} />
                         </button>
-                      )}
+                      </div>
+                      <RenderUserText text={msg.text} />
                     </div>
                   ) : (
                     <div className="relative group/msg">
@@ -589,7 +657,16 @@ const FlashcardView: React.FC<{ entries: DictionaryEntry[] }> = ({ entries }) =>
              </div>
              <div>
                 <span className="text-[10px] font-black uppercase text-pink-300 tracking-[1em] mb-4 block ml-[1em]">{current.partOfSpeech}</span>
-                <h2 className="text-5xl font-black text-slate-800 tracking-tighter leading-none mb-8">{current.term}</h2>
+                <div className="flex items-baseline gap-3 flex-wrap mb-2">
+                  <h2 className="text-5xl font-black text-slate-800 tracking-tighter leading-none">{current.term}</h2>
+                  {current.phonetic && (
+                    <div className="flex flex-wrap gap-2">
+                      {current.phonetic.split(/\s+/).map((p, i) => (
+                        <span key={i} className="text-pink-400 font-mono text-xl font-bold whitespace-nowrap">{p}</span>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <div className="w-24 h-2 bg-pink-100 rounded-full mx-auto"></div>
              </div>
           </div>
@@ -706,8 +783,15 @@ const NotebookView: React.FC<{
                                 <BookOpen className="w-7 h-7" />
                             </div>
                             <div className="flex-1 overflow-hidden">
-                                <div className="flex items-center gap-2 mb-1">
+                                <div className="flex items-baseline gap-2 mb-1 flex-wrap">
                                   <h4 className="font-black text-2xl text-slate-800 tracking-tighter truncate leading-none">{entry.term}</h4>
+                                  {entry.phonetic && (
+                                    <div className="flex flex-wrap gap-1">
+                                      {entry.phonetic.split(/\s+/).map((p, i) => (
+                                        <span key={i} className="text-xs text-pink-400 font-mono font-bold whitespace-nowrap">{p}</span>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
                                 <div className="flex items-center gap-2">
                                     <span className="text-[8px] font-black uppercase text-pink-400 bg-pink-50 px-2 py-0.5 rounded-full border border-pink-100">{entry.partOfSpeech}</span>
@@ -803,6 +887,14 @@ const AppContent: React.FC = () => {
   const handleSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!searchQuery.trim() || !userLangs) return;
+
+    // Check for cached definitions
+    const existingEntry = notebook.find(e => e.term.toLowerCase() === searchQuery.toLowerCase());
+    if (existingEntry) {
+        setCurrentEntry(existingEntry);
+        navigate('/');
+        return;
+    }
 
     setIsLoading(true);
     setCurrentEntry(null);
@@ -957,7 +1049,24 @@ const AppContent: React.FC = () => {
                   <div className="mt-12 p-10 bg-white rounded-[3.5rem] border-4 border-pink-50 shadow-sm text-center">
                       <Heart className="w-10 h-10 text-pink-100 mx-auto mb-4 fill-current" />
                       <p className="text-pink-300 text-[10px] font-black uppercase tracking-widest mb-2">Love & Logic</p>
-                      <p className="text-slate-800 font-black text-2xl tracking-tighter leading-none">Powered by Gemini AI</p>
+                      <p className="text-slate-800 font-black text-2xl tracking-tighter leading-none mb-4">Powered by Gemini AI</p>
+                      <div className="flex flex-col items-center gap-1.5 font-bold">
+                          <span className="text-[10px] text-slate-400 bg-slate-50 px-3 py-1 rounded-full border border-slate-100 uppercase tracking-widest">
+                              Model: Gemini 2.5 Flash
+                          </span>
+                          <span className={`text-[10px] px-3 py-1 rounded-full border flex items-center gap-1.5 uppercase tracking-widest transition-colors ${
+                              apiStatus === 'Active' ? 'text-emerald-500 bg-emerald-50 border-emerald-100' :
+                              apiStatus === 'Busy' ? 'text-orange-500 bg-orange-50 border-orange-100' :
+                              'text-red-500 bg-red-50 border-red-100'
+                          }`}>
+                              <div className={`w-1.5 h-1.5 rounded-full ${
+                                  apiStatus === 'Active' ? 'bg-emerald-500 animate-pulse' :
+                                  apiStatus === 'Busy' ? 'bg-orange-500 animate-bounce' :
+                                  'bg-red-500'
+                              }`}></div>
+                              API Status: {apiStatus}
+                          </span>
+                      </div>
                   </div>
               </div>
           } />

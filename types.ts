@@ -8,6 +8,7 @@ export interface Language {
 export interface DictionaryEntry {
   id: string;
   term: string;
+  phonetic?: string;
   partOfSpeech?: string;
   wordForms?: string[];
   nativeExplanation: string;
